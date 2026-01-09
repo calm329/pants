@@ -13,7 +13,11 @@ from pants.engine.internals.parser import BuildFileSymbolInfo, BuildFileSymbolsI
 from pants.engine.rules import collect_rules, rule
 from pants.engine.target import IntField, RegisteredTargetTypes, StringField, Target
 from pants.engine.unions import UnionMembership
-from pants.help.help_info_extracter import HelpInfoExtracter, pretty_print_type_hint, to_help_str
+from pants.help.help_info_extracter import (
+    HelpInfoExtracter,
+    pretty_print_type_hint,
+    to_help_str,
+)
 from pants.option.bootstrap_options import LogLevelOption
 from pants.option.global_options import GlobalOptions
 from pants.option.native_options import NativeOptionParser
@@ -802,3 +806,111 @@ def test_pretty_print_type_hint() -> None:
         pretty_print_type_hint(Union[Iterable[list[ExampleCls]], float | None, Any])
         == f"Iterable[list[{example_cls_repr}]] | float | None | Any"
     )
+
+
+def test_get_provider_empty_providers() -> None:
+    assert HelpInfoExtracter.get_provider(None) == ""
+    assert HelpInfoExtracter.get_provider(()) == ""
+
+
+def test_get_provider_no_hint() -> None:
+    # Without a hint, pick the shortest provider name
+    providers = ("pants.backend.python.lint.yapf", "pants.core", "pants.backend.python")
+    assert HelpInfoExtracter.get_provider(providers) == "pants.core"
+
+
+def test_get_provider_exact_prefix_match() -> None:
+    # Should match based on longest common prefix
+    providers = (
+        "pants.backend.python.lint.yapf",
+        "pants.core",
+        "pants.backend.python",
+    )
+    # hint starts with "pants.core" - should match "pants.core"
+    assert (
+        HelpInfoExtracter.get_provider(providers, "pants.core.tools.pex")
+        == "pants.core"
+    )
+
+
+def test_get_provider_prefers_longer_on_tie() -> None:
+    # When multiple providers have the same prefix match count, prefer longer (more specific)
+    providers = (
+        "pants.backend.python",
+        "pants.backend.python.lint.black",
+    )
+    # Both match "pants.backend.python", but the second is more specific
+    assert (
+        HelpInfoExtracter.get_provider(providers, "pants.backend.python.lint.black.rules")
+        == "pants.backend.python.lint.black"
+    )
+
+
+def test_get_provider_pex_issue() -> None:
+    # This is the specific issue from #22968: pex should NOT be listed under yapf
+    # PexSubsystem is defined in pants.backend.python.util_rules.pex_environment
+    providers = (
+        "pants.backend.python.lint.yapf",
+        "pants.backend.python",
+        "pants.core",
+    )
+    hint = "pants.backend.python.util_rules.pex_environment"
+    result = HelpInfoExtracter.get_provider(providers, hint)
+    # pants.backend.python is an exact prefix (3 components match, 3 total)
+    # pants.backend.python.lint.yapf diverges at component 4 (lint != util_rules)
+    # So pants.backend.python should win
+    assert result == "pants.backend.python"
+
+
+def test_get_provider_python_issue() -> None:
+    # This is the specific issue from #22968: python should NOT be listed under isort
+    # PythonSetup subsystem is defined in pants.backend.python.subsystems.setup
+    providers = (
+        "pants.backend.python.lint.isort",
+        "pants.backend.python",
+    )
+    hint = "pants.backend.python.subsystems.setup"
+    result = HelpInfoExtracter.get_provider(providers, hint)
+    # pants.backend.python is an exact prefix (3 components match, 3 total)
+    # pants.backend.python.lint.isort diverges at component 4 (lint != subsystems)
+    # So pants.backend.python should win
+    assert result == "pants.backend.python"
+
+
+def test_get_provider_fallback_shortest() -> None:
+    # When no components match, fall back to shortest provider
+    providers = (
+        "pants.backend.python.lint.yapf",
+        "pants.core",
+    )
+    # Completely unrelated hint
+    hint = "some.other.module.path"
+    result = HelpInfoExtracter.get_provider(providers, hint)
+    assert result == "pants.core"
+
+
+def test_get_provider_single_provider() -> None:
+    # With a single provider, always return it
+    providers = ("pants.backend.python",)
+    assert HelpInfoExtracter.get_provider(providers, "any.hint") == "pants.backend.python"
+    assert HelpInfoExtracter.get_provider(providers) == "pants.backend.python"
+
+
+def test_get_provider_divergence_prefers_shorter() -> None:
+    # When all providers diverge (none are exact prefixes), prefer shorter one
+    providers = (
+        "pants.backend.python.lint.yapf",
+        "pants.backend.python.lint.black",
+    )
+    hint = "pants.backend.python.lint.isort.rules"
+    result = HelpInfoExtracter.get_provider(providers, hint)
+    # Both diverge at "isort" vs "yapf"/"black", prefer shorter string
+    assert result == "pants.backend.python.lint.yapf"
+
+
+def test_get_provider_exact_match() -> None:
+    # When hint exactly matches a provider, that provider wins
+    providers = ("pants.backend.python.lint.black", "pants.backend.python")
+    hint = "pants.backend.python.lint.black"
+    result = HelpInfoExtracter.get_provider(providers, hint)
+    assert result == "pants.backend.python.lint.black"

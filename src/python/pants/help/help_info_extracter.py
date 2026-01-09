@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import ast
 import dataclasses
-import difflib
 import importlib.metadata
 import inspect
 import itertools
@@ -675,6 +674,9 @@ class HelpInfoExtracter:
 
         To take advantage of provider names being modules, `hint` should be something like the a
         subsystem's `__module__` or a rule's `canonical_name`.
+
+        Matches based on the longest common prefix of module path components, preferring
+        providers that are true prefixes of the hint over providers that diverge.
         """
         if not providers:
             return ""
@@ -682,10 +684,46 @@ class HelpInfoExtracter:
             # Pick the shortest backend name.
             return sorted(providers, key=len)[0]
 
-        # Pick the one closest to `hint`.
-        # No cutoff and max 1 result guarantees a result with a single element.
-        [provider] = difflib.get_close_matches(hint, providers, n=1, cutoff=0.0)
-        return provider
+        # Split hint into module path components
+        hint_parts = hint.split(".")
+
+        def score_provider(provider: str) -> tuple[int, bool, int]:
+            """Score a provider for sorting.
+
+            Returns (match_count, is_exact_prefix, length_tiebreaker) where:
+            - match_count: number of leading components that match the hint
+            - is_exact_prefix: True if all provider components match (provider is a prefix of hint)
+            - length_tiebreaker: positive for exact prefixes (prefer longer), negative otherwise
+              (prefer shorter to minimize divergence)
+            """
+            provider_parts = provider.split(".")
+
+            # Count matching components from the start (longest common prefix)
+            match_count = 0
+            for hint_part, provider_part in zip(hint_parts, provider_parts):
+                if hint_part == provider_part:
+                    match_count += 1
+                else:
+                    break  # Stop at first mismatch
+
+            # A provider is an exact prefix if all its components matched
+            is_exact_prefix = match_count == len(provider_parts)
+
+            # For exact prefixes, prefer longer (more specific).
+            # For divergent providers, prefer shorter (less divergent).
+            length_tiebreaker = len(provider) if is_exact_prefix else -len(provider)
+
+            return (match_count, is_exact_prefix, length_tiebreaker)
+
+        # Sort by score (highest is best) and return the best provider
+        best_provider = max(providers, key=score_provider)
+
+        # Fallback: if no matching components, use shortest provider
+        best_score = score_provider(best_provider)
+        if best_score[0] == 0:
+            return sorted(providers, key=len)[0]
+
+        return best_provider
 
     @staticmethod
     def maybe_cleandoc(doc: str | None) -> str | None:
